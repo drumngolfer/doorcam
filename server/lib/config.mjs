@@ -58,8 +58,23 @@ function load() {
 export const config = load();
 
 // Videos go to config.clipsDir if set (e.g. "E:\\DoorCam Clips"), otherwise data\clips.
-export const CLIPS_DIR = config.clipsDir ? path.resolve(config.clipsDir) : path.join(DATA, 'clips');
-fs.mkdirSync(CLIPS_DIR, { recursive: true });
+// Changeable at runtime from Settings / the tray (see store.changeClipsDir).
+export const DEFAULT_CLIPS_DIR = path.join(DATA, 'clips');
+let clipsDirPath = config.clipsDir ? path.resolve(config.clipsDir) : DEFAULT_CLIPS_DIR;
+try { fs.mkdirSync(clipsDirPath, { recursive: true }); } catch (e) {
+  // e.g. a USB drive that isn't plugged in: fall back rather than refuse to start
+  console.error(`Recordings folder ${clipsDirPath} unavailable (${e.code}); using ${DEFAULT_CLIPS_DIR}`);
+  clipsDirPath = DEFAULT_CLIPS_DIR;
+  fs.mkdirSync(clipsDirPath, { recursive: true });
+}
+export function getClipsDir() {
+  return clipsDirPath;
+}
+export function setClipsDir(dir) {
+  clipsDirPath = dir;
+  config.clipsDir = path.resolve(dir) === path.resolve(DEFAULT_CLIPS_DIR) ? '' : dir;
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+}
 
 export function updateConfig(patch) {
   for (const k of EDITABLE) {

@@ -185,14 +185,21 @@ class MainActivity : Activity() {
 
     private fun download(url: String) {
         try {
-            val name = Uri.parse(url).lastPathSegment ?: "doorcam.mp4"
+            var name = Uri.parse(url).lastPathSegment ?: "doorcam.mp4"
+            val isApk = name.endsWith(".apk")
+            if (isApk) name = "DoorCam-update-${System.currentTimeMillis() / 1000}.apk"
             val req = DownloadManager.Request(Uri.parse(url))
                 .addRequestHeader("x-api-key", prefs.apiKey)
-                .setTitle(name)
+                .setTitle(if (isApk) "DoorCam app update" else name)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "DoorCam/$name")
+            if (isApk) {
+                req.setMimeType("application/vnd.android.package-archive")
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            } else {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "DoorCam/$name")
+            }
             getSystemService(DownloadManager::class.java).enqueue(req)
-            Toast.makeText(this, "Saving to Movies/DoorCam", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, if (isApk) "Downloading update…" else "Saving to Movies/DoorCam", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -214,5 +221,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun download(url: String) = runOnUiThread { this@MainActivity.download(url) }
+
+        /** versionCode of this app, so the web page can offer an update. */
+        @JavascriptInterface
+        fun appVersion(): String = try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            (if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()).toString()
+        } catch (_: Exception) { "0" }
     }
 }

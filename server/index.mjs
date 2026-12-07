@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { config, publicConfig, updateConfig, PUBLIC_DIR, CLIPS_DIR, THUMBS_DIR, LIVE_DIR, APK_FILE, ROOT, LOCAL_LOGIN_FILE } from './lib/config.mjs';
+import { config, publicConfig, updateConfig, PUBLIC_DIR, getClipsDir, THUMBS_DIR, LIVE_DIR, APK_FILE, ROOT, LOCAL_LOGIN_FILE } from './lib/config.mjs';
 import { log } from './lib/log.mjs';
 import { subscribe, clientCount } from './lib/events.mjs';
-import { listClips, getClip, setStar, removeClip, stats, cleanup, ffmpegBin, run, flush } from './lib/store.mjs';
+import { listClips, getClip, setStar, removeClip, stats, cleanup, ffmpegBin, run, flush, clipPath, storageInfo, changeClipsDir } from './lib/store.mjs';
 
 // One-click browser login for apps on THIS computer (the tray icon): a random token
 // in the data folder, accepted only from 127.0.0.1 / ::1.
@@ -178,10 +178,11 @@ async function handle(req, res) {
       listeners: clientCount(),
       clips: stats(),
       disk: diskFree,
-      clipsDir: CLIPS_DIR,
+      clipsDir: getClipsDir(),
+      storage: storageInfo(),
       host: os.hostname(),
       config: publicConfig(),
-      apk: fs.existsSync(APK_FILE),
+      apk: apkInfo(),
     });
   }
 
@@ -242,8 +243,23 @@ async function handle(req, res) {
     return send(res, 200, { ok: live.stopHls(m[1]) });
   }
 
+  // a clip by id, wherever it is stored (folder may have changed)
+  if ((m = /^\/media\/clip\/([\w-]+?)(\.mp4)?$/.exec(p))) {
+    const c = getClip(m[1]);
+    return c ? serveFile(req, res, clipPath(c), { cache: 'private, max-age=86400' }) : send(res, 404, 'Not found');
+  }
+
+  if (p === '/api/storage') {
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const body = await readJson(req);
+      try { return send(res, 200, await changeClipsDir(body.clipsDir, !!body.move)); }
+      catch (e) { return send(res, 400, { error: String(e.message || e) }); }
+    }
+    return send(res, 200, storageInfo());
+  }
+
   if (p.startsWith('/media/clips/')) {
-    const f = safeJoin(CLIPS_DIR, p.slice('/media/clips/'.length));
+    const f = safeJoin(getClipsDir(), p.slice('/media/clips/'.length));
     return f ? serveFile(req, res, f, { cache: 'private, max-age=86400' }) : send(res, 404, 'Not found');
   }
   if (p.startsWith('/media/thumbs/')) {
@@ -287,11 +303,18 @@ async function addresses() {
   return { lan, tailscale: tsCache };
 }
 
+// ---------- Android app shipped with this install (for the in-app update banner) ----------
+function apkInfo() {
+  if (!fs.existsSync(APK_FILE)) return false;
+  try { return { ...JSON.parse(fs.readFileSync(path.join(ROOT, 'apk.json'), 'utf8')), available: true }; }
+  catch { return { available: true }; }
+}
+
 // ---------- disk free (for the status bar) ----------
 let diskFree = null;
 async function updateDisk() {
   try {
-    const s = await fs.promises.statfs(CLIPS_DIR);
+    const s = await fs.promises.statfs(getClipsDir());
     diskFree = { freeBytes: s.bavail * s.bsize, totalBytes: s.blocks * s.bsize };
   } catch {}
 }

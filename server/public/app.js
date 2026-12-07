@@ -42,6 +42,11 @@ async function loadStatus() {
   try {
     status = await api('/api/status');
   } catch { $('#statusDot').className = 'dot bad'; return; }
+  // Phone app older than the one on the recorder? (only inside the Android app)
+  try {
+    const mine = inApp && window.DoorCamApp.appVersion ? Number(window.DoorCamApp.appVersion()) : 0;
+    $('#appUpdate').hidden = !(mine && status.apk && status.apk.versionCode > mine);
+  } catch { $('#appUpdate').hidden = true; }
   const st = status.ring.state;
   $('#statusDot').className = 'dot ' + (st === 'connected' ? 'ok' : st === 'starting' ? 'warn' : 'bad');
   $('#statusDot').title = st + (status.ring.lastError ? ': ' + status.ring.lastError : '');
@@ -112,7 +117,7 @@ async function openClip(id) {
   if (c.status === 'recording') { pendingOpen = id; toast('Still recording — it will open when ready'); return; }
   current = c;
   const v = $('#pVideo');
-  v.src = '/media/clips/' + c.file.split('/').map(encodeURIComponent).join('/');
+  v.src = '/media/clip/' + encodeURIComponent(c.id) + '.mp4';
   v.play().catch(() => {});
   $('#pTitle').innerHTML = `${kindLabel[c.kind] || c.kind} · ${fmtTime(c.startedAt)}<small>${esc(c.cameraName)} · ${dayLabel(c.startedAt)}${c.duration ? ' · ' + Math.round(c.duration) + 's' : ''}</small>`;
   $('#pStar').textContent = c.starred ? '★ Kept' : '☆ Keep';
@@ -233,6 +238,9 @@ async function openSettings() {
   const d = status?.disk;
   $('#sStorage').textContent = `${s.count || 0} clips (${s.starred || 0} kept), ${fmtBytes(s.bytes || 0)} used` + (d ? ` · ${fmtBytes(d.freeBytes)} free on disk` : '') + (status?.clipsDir ? `\nSaved in: ${status.clipsDir}` : '');
   $('#sStorage').style.whiteSpace = 'pre-line';
+  $('#sDir').value = status?.storage?.clipsDir === status?.storage?.defaultDir ? '' : (status?.storage?.clipsDir || '');
+  $('#sDir').placeholder = status?.storage?.defaultDir || '';
+  showMoveState(status?.storage?.move);
   $('#sInfo').textContent = `Recorder: ${status?.host || '?'} · ${status?.source === 'demo' ? 'DEMO MODE' : 'Ring ' + (status?.ring.state || '?')}`;
   $('#sApp').hidden = !inApp;
   $('#sApk').hidden = inApp || !status?.apk;
@@ -246,11 +254,47 @@ async function showPairing() {
   if (!window.qrcode) {
     await new Promise((res, rej) => { const s = document.createElement('script'); s.src = '/vendor/qrcode.js'; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
   }
-  const qr = window.qrcode(0, 'M');
+  // 'L' error correction = fewer, bigger squares; margin 4 = the white border phone cameras need
+  const qr = window.qrcode(0, 'L');
   qr.addData(pair.link);
   qr.make();
-  $('#sQr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 0, scalable: false });
+  const svg = qr.createSvgTag({ cellSize: 10, margin: 4, scalable: true });
+  $('#sQr').innerHTML = svg;
+  $('#qrBig .qr').innerHTML = svg;
+}
+
+function showBigQr() {
+  if (!$('#qrBig .qr').innerHTML) return;
+  openSheet('qrBig');
   $('#sPairInfo').innerHTML = `Home address: <b>${esc(pair.home || 'not found')}</b><br>Away (Tailscale): <b>${esc(pair.remote || 'Tailscale not running on the recorder')}</b>`;
+}
+
+function showMoveState(mv) {
+  if (!mv) return;
+  if (mv.moving) $('#sDirMsg').textContent = `Moving recordings… ${mv.done} / ${mv.total}`;
+  else if (mv.total) $('#sDirMsg').textContent = `Moved ${mv.done} of ${mv.total} recordings` + (mv.failed ? ` (${mv.failed} couldn't be moved)` : '');
+}
+
+async function changeFolder() {
+  const btn = $('#sDirSave');
+  btn.disabled = true;
+  $('#sDirMsg').textContent = 'Checking folder…';
+  try {
+    const r = await api('/api/storage', { method: 'POST', body: JSON.stringify({ clipsDir: $('#sDir').value, move: $('#sMove').checked }) });
+    $('#sDirMsg').textContent = 'New recordings will be saved in ' + r.clipsDir;
+    toast('Recordings folder changed');
+    // follow a background move until it finishes
+    const poll = setInterval(async () => {
+      const s = await api('/api/storage').catch(() => null);
+      if (!s || !$('#settings').classList.contains('open')) return clearInterval(poll);
+      showMoveState(s.move);
+      if (!s.move.moving) clearInterval(poll);
+    }, 1500);
+  } catch (e) {
+    $('#sDirMsg').textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function saveSettings() {
@@ -318,6 +362,12 @@ $('#refreshBtn').onclick = () => { loadStatus(); loadClips(); };
 $('#settingsBtn').onclick = openSettings;
 $('#sSave').onclick = saveSettings;
 $('#sApp').onclick = () => window.DoorCamApp?.openSettings();
+$('#sQr').onclick = showBigQr;
+$('#sDirSave').onclick = changeFolder;
+$('#appUpdateBtn').onclick = () => {
+  window.DoorCamApp.download(new URL('/doorcam.apk', location.href).href);
+  toast('Downloading… tap the download notification to install the update', 6000);
+};
 $('#pDownload').onclick = (e) => {
   if (!inApp) return;
   e.preventDefault();

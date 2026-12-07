@@ -1,4 +1,4 @@
-// DoorCam-Setup.exe: per-user installer / uninstaller (no admin needed, except the
+﻿// DoorCam-Setup.exe: per-user installer / uninstaller (no admin needed, except the
 // optional firewall rule, which asks for permission separately).
 // The app files are embedded as the resource "payload.zip" by windows/build.ps1.
 // C# 5 (the compiler that ships with .NET Framework 4.x).
@@ -15,15 +15,15 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DoorCam Setup")]
 [assembly: AssemblyProduct("DoorCam")]
 [assembly: AssemblyDescription("Installs DoorCam, a local Ring doorbell recorder")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace DoorCamSetup
 {
     static class Program
     {
         public const string AppName = "DoorCam";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DoorCam";
         public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public const string FirewallRule = "DoorCam recorder";
@@ -41,11 +41,15 @@ namespace DoorCamSetup
             if (Array.IndexOf(args, "/uninstall") >= 0) { Uninstaller.Run(Array.IndexOf(args, "/quiet") >= 0); return; }
             if (Array.IndexOf(args, "/silent") >= 0)
             {
-                // /silent [/dir=PATH] [/autostart] : no questions, no firewall rule, no ffmpeg, no launch
+                // /silent [/dir=PATH] [/autostart] [/update] [/launch] : no questions, no firewall rule, no ffmpeg.
+                // /update keeps the current "start with Windows" choice; /launch starts DoorCam afterwards.
                 string dir = null;
                 foreach (var a in args) if (a.StartsWith("/dir=", StringComparison.OrdinalIgnoreCase)) dir = a.Substring(5).Trim('"');
                 var f = new SetupForm(true, dir, Array.IndexOf(args, "/autostart") >= 0);
-                Environment.ExitCode = f.Install() ? 0 : 1;
+                f.KeepAutostart = Array.IndexOf(args, "/update") >= 0;
+                f.LaunchAfter = Array.IndexOf(args, "/launch") >= 0;
+                bool ok = f.Install();
+                Environment.ExitCode = ok ? 0 : 1;
                 return;
             }
             Application.Run(new SetupForm(false, null, true));
@@ -132,6 +136,8 @@ namespace DoorCamSetup
         readonly ProgressBar bar = new ProgressBar();
 
         readonly bool silent;
+        public bool KeepAutostart;
+        public bool LaunchAfter;
 
         public SetupForm(bool silent, string dirOverride, bool autostartDefault)
         {
@@ -245,7 +251,8 @@ namespace DoorCamSetup
                 try { Program.CreateShortcut(Program.StartMenuLink, trayExe, "", "DoorCam doorbell recorder"); } catch { }
                 using (var k = Registry.CurrentUser.CreateSubKey(Program.RunKey))
                 {
-                    if (autostart.Checked) k.SetValue("DoorCam", "\"" + trayExe + "\" --startup");
+                    if (KeepAutostart) { if (k.GetValue("DoorCam") != null) k.SetValue("DoorCam", "\"" + trayExe + "\" --startup"); }
+                    else if (autostart.Checked) k.SetValue("DoorCam", "\"" + trayExe + "\" --startup");
                     else k.DeleteValue("DoorCam", false);
                 }
                 using (var k = Registry.CurrentUser.CreateSubKey(Program.UninstallKey))
@@ -284,7 +291,11 @@ namespace DoorCamSetup
                 }
 
                 Step("Done!", 100);
-                if (silent) return true;
+                if (silent)
+                {
+                    if (LaunchAfter) { try { Process.Start(trayExe); } catch { } }
+                    return true;
+                }
                 if (MessageBox.Show(this, "DoorCam is installed.\n\nStart it now? Look for the doorbell icon in the system tray, then use \"Log in to Ring…\" from its menu.",
                     "DoorCam", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                 {

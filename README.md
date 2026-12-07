@@ -14,7 +14,8 @@ DoorCam runs on a Windows PC in your home. When someone rings or there's motion,
 - Web page and Android app: clip list, playback, star to keep, delete, download.
 - **Live view** on demand. It connects straight to Ring over WebRTC, falls back to streaming through the PC, and stops on its own after a time limit.
 - **Phone notifications** with a picture of the clip.
-- **Tray app:** start or stop recording, open DoorCam, log in to Ring, open the recordings folder, start with Windows.
+- **Tray app:** start or stop recording, open DoorCam, log in to Ring, open or change the recordings folder, start with Windows.
+- **Automatic updates** from this repository's GitHub releases. The phone app tells you when the PC has a newer version of it.
 - Old clips are deleted automatically after 14 days by default. Starred clips are never deleted.
 - Everything stays on your computer. Nothing is sent anywhere except to Ring itself.
 
@@ -59,11 +60,20 @@ Open DoorCam → ⚙ to change these:
 | Live view limit | 120 s | |
 | Notify on rings / motion | on / on | |
 | Delete clips after | 14 days | 0 = keep forever. Starred clips are always kept. |
+| Save recordings to | `%LOCALAPPDATA%\DoorCam\data\clips` | Any folder on the PC, e.g. another drive. Can move existing clips there too. Also in the tray menu: **Change recordings folder…** |
 
 Advanced settings are in `%LOCALAPPDATA%\DoorCam\config.json`; restart DoorCam from the tray menu after editing:
 - `port`: 8787 by default
-- `clipsDir`: save videos somewhere else, e.g. `"D:\\DoorCam Clips"`
 - `ffmpegPath`: use a specific ffmpeg
+
+## Updates
+
+The tray app checks this repository's latest GitHub release a couple of minutes after it starts, then every 6 hours. When a newer `DoorCam-Setup.exe` is out, it downloads it and checks its SHA-256 against GitHub's. It waits until nothing is recording or being watched live, then installs the update and restarts DoorCam. Settings and recordings are kept.
+
+- To turn this off, untick **Install updates automatically** in the tray menu. You'll get a notification to click instead.
+- **Check for updates** in the tray menu checks right away.
+- The phone app updates from the PC. After the PC updates, the DoorCam page in the app shows an **Update app** banner.
+- Building your own fork? Change `UpdateRepo` in `windows/tray/DoorCamTray.cs` to your repository.
 
 ## Good to know
 

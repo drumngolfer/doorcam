@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { config, CLIPS_DIR, THUMBS_DIR, INDEX_FILE } from './config.mjs';
+import { config, getClipsDir, setClipsDir, DEFAULT_CLIPS_DIR, THUMBS_DIR, INDEX_FILE } from './config.mjs';
 import { log } from './log.mjs';
 
 let clips = [];
@@ -11,15 +11,15 @@ try { clips = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8')); } catch {}
 // Anything left "recording" from a crash: keep it if the file exists, else drop it.
 clips = clips.filter((c) => {
   if (c.status !== 'recording') return true;
-  const ok = fs.existsSync(path.join(CLIPS_DIR, c.file));
+  const ok = fs.existsSync(clipPath(c));
   if (ok) c.status = 'ready';
   return ok;
 });
 
 // Half-written recordings from a crash/shutdown
 try {
-  for (const d of fs.readdirSync(CLIPS_DIR)) {
-    const dir = path.join(CLIPS_DIR, d);
+  for (const d of fs.readdirSync(getClipsDir())) {
+    const dir = path.join(getClipsDir(), d);
     if (!fs.statSync(dir).isDirectory()) continue;
     for (const f of fs.readdirSync(dir)) if (f.endsWith('.part')) fs.rmSync(path.join(dir, f), { force: true });
   }
@@ -73,7 +73,7 @@ export function newClip({ cameraId, cameraName, kind }) {
   const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const stamp = `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   const id = `${day.replaceAll('-', '')}-${stamp}-${cameraId}`;
-  fs.mkdirSync(path.join(CLIPS_DIR, day), { recursive: true });
+  fs.mkdirSync(path.join(getClipsDir(), day), { recursive: true });
   const clip = {
     id,
     cameraId: String(cameraId),
@@ -92,8 +92,9 @@ export function newClip({ cameraId, cameraName, kind }) {
   return clip;
 }
 
+// clip.dir is set on clips recorded before the folder was changed (and not moved).
 export function clipPath(clip) {
-  return path.join(CLIPS_DIR, clip.file);
+  return path.join(clip.dir || getClipsDir(), clip.file);
 }
 
 export async function finishClip(clip) {
@@ -112,6 +113,11 @@ export async function finishClip(clip) {
   const r = await run(ffmpegBin(), ['-y', '-ss', seek, '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-q:v', '5', path.join(THUMBS_DIR, thumbName)], 20000);
   if (r.code === 0) clip.thumb = thumbName;
   clip.status = 'ready';
+  // started before a "move my recordings" folder change: follow the others
+  if (clip.dir && moveWanted) {
+    try { await moveOne(file, path.join(getClipsDir(), clip.file)); delete clip.dir; }
+    catch (e) { log(`could not move ${clip.file}: ${e.code || e.message}`); }
+  }
   save();
   return clip;
 }
@@ -148,7 +154,7 @@ export function removeClip(id) {
   const i = clips.findIndex((c) => c.id === id);
   if (i < 0) return false;
   const [c] = clips.splice(i, 1);
-  for (const f of [path.join(CLIPS_DIR, c.file), c.thumb && path.join(THUMBS_DIR, c.thumb)]) {
+  for (const f of [clipPath(c), c.thumb && path.join(THUMBS_DIR, c.thumb)]) {
     if (f) fs.rm(f, { force: true }, () => {});
   }
   save();
@@ -160,6 +166,75 @@ export function stats() {
   return { count: clips.length, starred: clips.filter((c) => c.starred).length, bytes };
 }
 
+// ---------- changing the recordings folder ----------
+let moveWanted = false;
+let moveState = { moving: false, done: 0, total: 0, failed: 0, error: null };
+export function storageInfo() {
+  return { clipsDir: getClipsDir(), defaultDir: DEFAULT_CLIPS_DIR, move: moveState };
+}
+
+/**
+ * Point new recordings at `dir`. Existing clips keep playing from where they are
+ * (their old folder is remembered); with `move` they are moved over in the background.
+ */
+export async function changeClipsDir(dir, move) {
+  dir = String(dir || '').trim();
+  const target = dir ? path.resolve(dir) : DEFAULT_CLIPS_DIR;
+  if (dir && !path.isAbsolute(dir)) throw new Error('Use a full path, e.g. D:\\DoorCam Clips');
+  if (moveState.moving) throw new Error('Still moving recordings from the last change, try again shortly');
+  fs.mkdirSync(target, { recursive: true });
+  const probe = path.join(target, `.doorcam-write-test-${process.pid}`);
+  try { fs.writeFileSync(probe, 'ok'); fs.rmSync(probe); }
+  catch (e) { throw new Error(`Can't write to that folder (${e.code || e.message})`); }
+
+  const old = getClipsDir();
+  if (path.resolve(old).toLowerCase() !== target.toLowerCase()) {
+    for (const c of clips) if (!c.dir) c.dir = old; // remember where existing clips live
+    setClipsDir(target);
+    for (const c of clips) if (c.dir && path.resolve(c.dir).toLowerCase() === target.toLowerCase()) delete c.dir;
+    save();
+    log(`recordings folder changed: ${old} -> ${target}`);
+  }
+  moveWanted = !!move;
+  if (move) moveClipsHere(); // background
+  return storageInfo();
+}
+
+async function moveOne(src, dst) {
+  await fs.promises.mkdir(path.dirname(dst), { recursive: true });
+  try {
+    await fs.promises.rename(src, dst);
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e; // other drive: copy then delete
+    await fs.promises.copyFile(src, dst);
+    await fs.promises.rm(src, { force: true });
+  }
+}
+
+async function moveClipsHere() {
+  const todo = clips.filter((c) => c.dir && c.status !== 'recording');
+  moveState = { moving: true, done: 0, total: todo.length, failed: 0, error: null };
+  const oldDirs = new Set();
+  for (const c of todo) {
+    const src = path.join(c.dir, c.file);
+    const dst = path.join(getClipsDir(), c.file);
+    try {
+      if (fs.existsSync(src)) await moveOne(src, dst);
+      oldDirs.add(path.dirname(src));
+      delete c.dir;
+      moveState.done++;
+    } catch (e) {
+      moveState.failed++;
+      moveState.error = `${c.file}: ${e.code || e.message}`;
+    }
+    if (moveState.done % 20 === 0) save();
+  }
+  save();
+  for (const d of oldDirs) { try { if (fs.readdirSync(d).length === 0) fs.rmdirSync(d); } catch {} }
+  moveState.moving = false;
+  log(`moved ${moveState.done}/${moveState.total} recording(s) to ${getClipsDir()}${moveState.failed ? `, ${moveState.failed} failed (${moveState.error})` : ''}`);
+}
+
 export function cleanup() {
   if (!config.retentionDays) return;
   const cutoff = Date.now() - config.retentionDays * 86400000;
@@ -167,8 +242,8 @@ export function cleanup() {
   for (const c of old) removeClip(c.id);
   if (old.length) log(`retention: deleted ${old.length} clip(s) older than ${config.retentionDays} days`);
   // remove empty day folders
-  for (const d of fs.readdirSync(CLIPS_DIR)) {
-    const p = path.join(CLIPS_DIR, d);
+  for (const d of fs.readdirSync(getClipsDir())) {
+    const p = path.join(getClipsDir(), d);
     try { if (fs.statSync(p).isDirectory() && fs.readdirSync(p).length === 0) fs.rmdirSync(p); } catch {}
   }
 }

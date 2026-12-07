@@ -88,7 +88,14 @@ New-Item -ItemType Directory -Force $Srv | Out-Null
 foreach ($i in 'index.mjs', 'login.mjs', 'package.json', 'package-lock.json', 'lib', 'public') {
     Copy-Item (Join-Path $ServerSrc $i) $Srv -Recurse
 }
-if (Test-Path $ApkOut) { Copy-Item $ApkOut (Join-Path $Srv 'doorcam.apk') }
+if (Test-Path $ApkOut) {
+    Copy-Item $ApkOut (Join-Path $Srv 'doorcam.apk')
+    # version of the bundled APK, so the phone app can tell it's out of date
+    $gradle = Get-Content (Join-Path $Root 'android\app\build.gradle.kts') -Raw
+    $vc = [int]([regex]::Match($gradle, 'versionCode\s*=\s*(\d+)').Groups[1].Value)
+    $vn = [regex]::Match($gradle, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
+    [IO.File]::WriteAllText((Join-Path $Srv 'apk.json'), (@{ versionCode = $vc; versionName = $vn } | ConvertTo-Json -Compress))
+}
 else { Write-Warning 'No APK built (use -Apk); the web page will not offer the Android download.' }
 
 Step 'Clean npm install (production only, no install scripts)'

@@ -1,4 +1,4 @@
-// DoorCam tray app: runs the recorder (node) in the background and gives it a tray icon.
+﻿// DoorCam tray app: runs the recorder (node) in the background and gives it a tray icon.
 // Built with the C# 5 compiler that ships with .NET Framework 4.x (see windows/build.ps1),
 // so: no string interpolation, no ?. operator, no expression-bodied members.
 using System;
@@ -13,12 +13,14 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using System.Reflection;
+using System.Security.Cryptography;
 
 [assembly: System.Reflection.AssemblyTitle("DoorCam")]
 [assembly: System.Reflection.AssemblyProduct("DoorCam")]
 [assembly: System.Reflection.AssemblyDescription("Local Ring doorbell recorder")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace DoorCam
 {
@@ -89,6 +91,10 @@ namespace DoorCam
         Action balloonAction;
         string lastRingState = "";
         bool warnedLogin, warnedFfmpeg;
+        readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer();
+        readonly ToolStripMenuItem autoUpdateItem = new ToolStripMenuItem("Install updates automatically");
+        bool updating;
+        string offeredVersion;
 
         public TrayApp(bool fromStartup)
         {
@@ -115,10 +121,19 @@ namespace DoorCam
             menu.Items.Add(new ToolStripMenuItem("Restart server", null, delegate { RestartServer(); }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Open recordings folder", null, delegate { OpenFolder(ClipsDir()); }));
+            menu.Items.Add(new ToolStripMenuItem("Change recordings folder…", null, delegate { ChangeClipsFolder(); }));
             menu.Items.Add(new ToolStripMenuItem("Open log file", null, delegate { OpenLog(); }));
             autostartItem.Checked = AutostartEnabled;
             autostartItem.Click += delegate { AutostartEnabled = !AutostartEnabled; autostartItem.Checked = AutostartEnabled; };
             menu.Items.Add(autostartItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new ToolStripMenuItem("Check for updates", null, delegate { CheckForUpdates(true); }));
+            autoUpdateItem.Checked = AutoUpdate;
+            autoUpdateItem.Click += delegate { AutoUpdate = !AutoUpdate; autoUpdateItem.Checked = AutoUpdate; };
+            menu.Items.Add(autoUpdateItem);
+            var ver = new ToolStripMenuItem("Version " + VersionText(CurrentVersion));
+            ver.Enabled = false;
+            menu.Items.Add(ver);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Exit DoorCam (stops recording)", null, delegate { Quit(); }));
             menu.Opening += delegate { startStopItem.Text = IsRunning ? "Stop server" : "Start server"; };
@@ -140,6 +155,11 @@ namespace DoorCam
             pollTimer.Interval = 10000;
             pollTimer.Tick += delegate { Poll(); };
             pollTimer.Start();
+
+            // first update check 2 minutes after start, then every 6 hours
+            updateTimer.Interval = 2 * 60 * 1000;
+            updateTimer.Tick += delegate { updateTimer.Interval = 6 * 60 * 60 * 1000; CheckForUpdates(false); };
+            updateTimer.Start();
 
             StartServer();
             if (!fromStartup)
@@ -444,6 +464,222 @@ namespace DoorCam
             }
         }
 
+        // ---------- recordings folder ----------
+        void ChangeClipsFolder()
+        {
+            if (!IsRunning) { MessageBox.Show("Start the DoorCam server first.", "DoorCam"); return; }
+            string chosen;
+            using (var dlg = new FolderBrowserDialog())
+            {
+                dlg.Description = "Choose where DoorCam saves recordings";
+                dlg.ShowNewFolderButton = true;
+                try { dlg.SelectedPath = ClipsDir(); } catch { }
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                chosen = dlg.SelectedPath;
+            }
+            var ans = MessageBox.Show("Save new recordings to:\n" + chosen + "\n\nMove your existing recordings there too?",
+                "DoorCam", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (ans == DialogResult.Cancel) return;
+            bool move = ans == DialogResult.Yes;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try
+                {
+                    var body = new Dictionary<string, object>();
+                    body["clipsDir"] = chosen;
+                    body["move"] = move;
+                    HttpPostJson("/api/storage", new JavaScriptSerializer().Serialize(body));
+                }
+                catch (WebException we) { err = ReadError(we); }
+                catch (Exception e) { err = e.Message; }
+                ui.Post(delegate
+                {
+                    if (err != null) MessageBox.Show("Couldn't change the folder:\n" + err, "DoorCam", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    else Balloon("Recordings folder changed", (move ? "Moving existing recordings in the background. " : "") + "New clips go to " + chosen, ToolTipIcon.Info, delegate { OpenFolder(chosen); });
+                }, null);
+            });
+        }
+
+        // ---------- updates from GitHub releases ----------
+        // Forks: change this to your own owner/repo.
+        const string UpdateRepo = "drumngolfer/doorcam";
+        const string SettingsKey = @"Software\DoorCam";
+
+        static Version CurrentVersion { get { return Assembly.GetExecutingAssembly().GetName().Version; } }
+        static string VersionText(Version v) { return v.Major + "." + v.Minor + "." + Math.Max(0, v.Build); }
+
+        bool AutoUpdate
+        {
+            get
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(SettingsKey))
+                    return k == null || !"0".Equals(Convert.ToString(k.GetValue("AutoUpdate", "1")));
+            }
+            set
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(SettingsKey))
+                    k.SetValue("AutoUpdate", value ? "1" : "0");
+            }
+        }
+
+        static Version ParseVersion(string tag)
+        {
+            string t = (tag ?? "").Trim().TrimStart('v', 'V');
+            int cut = t.IndexOfAny(new[] { '-', '+', ' ' });
+            if (cut > 0) t = t.Substring(0, cut);
+            Version v;
+            if (!Version.TryParse(t.Contains(".") ? t : t + ".0", out v)) return null;
+            return new Version(v.Major, v.Minor, Math.Max(0, v.Build));
+        }
+
+        void CheckForUpdates(bool manual)
+        {
+            if (updating) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, object> rel = null;
+                string err = null;
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+                    var req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + UpdateRepo + "/releases/latest");
+                    req.UserAgent = "DoorCam-Updater";
+                    req.Accept = "application/vnd.github+json";
+                    req.Timeout = 15000;
+                    using (var r = req.GetResponse())
+                    using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                    {
+                        var js = new JavaScriptSerializer();
+                        js.MaxJsonLength = 10 * 1024 * 1024;
+                        rel = js.Deserialize<Dictionary<string, object>>(s.ReadToEnd());
+                    }
+                }
+                catch (Exception e) { err = e.Message; }
+                ui.Post(delegate { OnRelease(rel, err, manual); }, null);
+            });
+        }
+
+        void OnRelease(Dictionary<string, object> rel, string err, bool manual)
+        {
+            if (rel == null)
+            {
+                if (manual) MessageBox.Show("Couldn't check for updates:\n" + err, "DoorCam", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            Version latest = ParseVersion(rel.ContainsKey("tag_name") ? Convert.ToString(rel["tag_name"]) : null);
+            Version mine = ParseVersion(VersionText(CurrentVersion));
+            if (latest == null || latest <= mine)
+            {
+                if (manual) MessageBox.Show("DoorCam is up to date (version " + VersionText(mine) + ").", "DoorCam", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Dictionary<string, object> asset = null;
+            var assets = rel.ContainsKey("assets") ? rel["assets"] as System.Collections.ArrayList : null;
+            if (assets != null)
+                foreach (var o in assets)
+                {
+                    var a = o as Dictionary<string, object>;
+                    if (a != null && string.Equals(Convert.ToString(a["name"]), "DoorCam-Setup.exe", StringComparison.OrdinalIgnoreCase)) asset = a;
+                }
+            if (asset == null)
+            {
+                if (manual) MessageBox.Show("Version " + VersionText(latest) + " is out, but its release has no DoorCam-Setup.exe yet.", "DoorCam");
+                return;
+            }
+            string v = VersionText(latest);
+            if (AutoUpdate && !manual)
+            {
+                InstallUpdate(asset, v, false);
+            }
+            else if (manual)
+            {
+                if (MessageBox.Show("DoorCam " + v + " is available (you have " + VersionText(mine) + ").\n\nInstall it now? DoorCam restarts by itself; your settings and recordings are kept.",
+                    "DoorCam update", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    InstallUpdate(asset, v, true);
+            }
+            else if (offeredVersion != v)
+            {
+                offeredVersion = v;
+                Balloon("DoorCam " + v + " is available", "Click here to install it. DoorCam restarts by itself.", ToolTipIcon.Info, delegate { InstallUpdate(asset, v, true); });
+            }
+        }
+
+        void InstallUpdate(Dictionary<string, object> asset, string version, bool userAsked)
+        {
+            if (updating) return;
+            updating = true;
+            string url = Convert.ToString(asset["browser_download_url"]);
+            string digest = asset.ContainsKey("digest") && asset["digest"] != null ? Convert.ToString(asset["digest"]) : "";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                string file = Path.Combine(Path.GetTempPath(), "DoorCam-Setup-" + version + ".exe");
+                try
+                {
+                    // never interrupt a recording or a live view: wait up to ~10 minutes for a quiet moment
+                    for (int i = 0; i < 120 && Busy(); i++) Thread.Sleep(5000);
+
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.UserAgent = "DoorCam-Updater";
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 120000;
+                    using (var r = req.GetResponse())
+                    using (var s = r.GetResponseStream())
+                    using (var f = File.Create(file)) s.CopyTo(f);
+
+                    if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string want = digest.Substring(7).ToLowerInvariant();
+                        string got;
+                        using (var sha = SHA256.Create())
+                        using (var f = File.OpenRead(file))
+                            got = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
+                        if (got != want) throw new Exception("the download was corrupted (checksum mismatch)");
+                    }
+                    if (new FileInfo(file).Length < 1000000) throw new Exception("the download looks incomplete");
+                    if (Busy()) Thread.Sleep(30000); // one last grace period
+                }
+                catch (Exception e) { err = e.Message; }
+
+                ui.Post(delegate
+                {
+                    if (err != null)
+                    {
+                        updating = false;
+                        try { File.Delete(file); } catch { }
+                        if (userAsked) MessageBox.Show("Update failed: " + err, "DoorCam", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    try
+                    {
+                        // the installer stops us, updates the files and starts DoorCam again
+                        Process.Start(file, "/silent /update /launch \"/dir=" + appDir + "\"");
+                        Quit();
+                    }
+                    catch (Exception e)
+                    {
+                        updating = false;
+                        if (userAsked) MessageBox.Show("Couldn't start the update: " + e.Message, "DoorCam");
+                    }
+                }, null);
+            });
+        }
+
+        // recording or someone watching live?
+        bool Busy()
+        {
+            try
+            {
+                var st = HttpGetJson("/api/status");
+                var rec = st.ContainsKey("recording") ? st["recording"] as System.Collections.ArrayList : null;
+                int live = st.ContainsKey("liveSessions") ? Convert.ToInt32(st["liveSessions"]) : 0;
+                return (rec != null && rec.Count > 0) || live > 0;
+            }
+            catch { return false; }
+        }
+
         // ---------- helpers ----------
         Dictionary<string, object> ReadConfig()
         {
@@ -489,6 +725,33 @@ namespace DoorCam
                 js.MaxJsonLength = 10 * 1024 * 1024;
                 return js.Deserialize<Dictionary<string, object>>(s.ReadToEnd());
             }
+        }
+
+        void HttpPostJson(string path, string json)
+        {
+            var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + Port() + path);
+            req.Method = "POST";
+            req.Timeout = 15000;
+            req.ContentType = "application/json";
+            req.Headers["x-api-key"] = ApiKey();
+            byte[] b = Encoding.UTF8.GetBytes(json);
+            req.ContentLength = b.Length;
+            using (var s = req.GetRequestStream()) s.Write(b, 0, b.Length);
+            using (req.GetResponse()) { }
+        }
+
+        static string ReadError(WebException we)
+        {
+            try
+            {
+                using (var s = new StreamReader(we.Response.GetResponseStream()))
+                {
+                    var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(s.ReadToEnd());
+                    if (d != null && d.ContainsKey("error")) return Convert.ToString(d["error"]);
+                }
+            }
+            catch { }
+            return we.Message;
         }
 
         void HttpPost(string path)

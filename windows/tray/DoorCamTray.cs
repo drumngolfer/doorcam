@@ -19,8 +19,8 @@ using System.Security.Cryptography;
 [assembly: System.Reflection.AssemblyTitle("DoorCam")]
 [assembly: System.Reflection.AssemblyProduct("DoorCam")]
 [assembly: System.Reflection.AssemblyDescription("Local Ring doorbell recorder")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.1.0")]
 
 namespace DoorCam
 {

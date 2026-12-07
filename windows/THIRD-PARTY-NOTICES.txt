@@ -1,0 +1,12 @@
+DoorCam bundles the following third-party software:
+
+- Node.js runtime (node\node.exe) - MIT and other permissive licenses, see node\LICENSE.
+  https://nodejs.org
+- npm packages in server\node_modules (ring-client-api, hls.js, qrcode-generator and their
+  dependencies) - each under its own license, found in its package folder.
+
+ffmpeg is NOT bundled. The installer can install it for you with winget
+(package Gyan.FFmpeg), or you can install it yourself from https://ffmpeg.org.
+
+DoorCam is not affiliated with, endorsed by, or sponsored by Ring LLC or Amazon.
+"Ring" is a trademark of its owner and is used only to describe compatibility.

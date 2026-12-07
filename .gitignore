@@ -1,0 +1,21 @@
+# secrets / per-install state
+server/config.json
+server/data/
+server/bin/
+
+# dependencies & builds
+node_modules/
+android/build/
+android/app/build/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+*.apk
+*.keystore
+*.jks
+windows/build/
+dist/
+
+# packaged copies
+DoorCam-recorder/
+DoorCam-recorder.zip

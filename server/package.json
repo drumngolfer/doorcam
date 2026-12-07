@@ -1,0 +1,21 @@
+{
+  "name": "doorcam-recorder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local recorder for a Ring doorbell (no subscription) with a web UI and Android companion app",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs",
+    "demo": "node index.mjs --demo",
+    "login": "node login.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.4",
+    "qrcode-generator": "^1.5.2",
+    "ring-client-api": "^14.3.0"
+  }
+}

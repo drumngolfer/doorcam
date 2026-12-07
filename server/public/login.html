@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DoorCam login</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/icon.svg">
+</head>
+<body>
+  <div class="login">
+    <form method="post" action="/auth">
+      <h2 style="margin:0">DoorCam</h2>
+      <p>Enter the access key from <code>config.json</code> on the recorder computer.</p>
+      <div class="err" id="err" hidden>That key is not right.</div>
+      <input name="key" type="password" placeholder="Access key" autocomplete="current-password" required autofocus>
+      <input type="hidden" name="next" value="/">
+      <button class="primary" type="submit">Open</button>
+    </form>
+  </div>
+  <script>if (location.search.includes('bad=1')) document.getElementById('err').hidden = false;</script>
+</body>
+</html>
